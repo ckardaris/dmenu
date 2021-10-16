@@ -325,6 +325,13 @@ keypress(XKeyEvent *ev)
 		break;
 	}
 
+	if (ksym == XK_Tab) {
+		ksym = XK_Down;
+	}
+    else if (ksym == XK_ISO_Left_Tab) {
+		ksym = XK_Up;
+	}
+
 	if (ev->state & ControlMask) {
 		switch(ksym) {
 		case XK_a: ksym = XK_Home;      break;
