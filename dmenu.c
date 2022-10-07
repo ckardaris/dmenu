@@ -21,14 +21,14 @@
 #include "util.h"
 
 /* macros */
-#define INTERSECT(x,y,w,h,r)  (MAX(0, MIN((x)+(w),(r).x_org+(r).width)  - MAX((x),(r).x_org)) \
-                             * MAX(0, MIN((y)+(h),(r).y_org+(r).height) - MAX((y),(r).y_org)))
-#define LENGTH(X)             (sizeof X / sizeof X[0])
-#define TEXTW(X)              (drw_fontset_getwidth(drw, (X)) + lrpad)
+#define INTERSECT(x,y,w,h,r)  (MAX(0, MIN((x)+(w),(r).x_org+(r).width)	- MAX((x),(r).x_org)) \
+							 * MAX(0, MIN((y)+(h),(r).y_org+(r).height) - MAX((y),(r).y_org)))
+#define LENGTH(X)			  (sizeof X / sizeof X[0])
+#define TEXTW(X)			  (drw_fontset_getwidth(drw, (X)) + lrpad)
 
 /* enums */
 enum { SchemeNorm, SchemeSel, SchemeNormHighlight, SchemeSelHighlight,
-       SchemeOut, SchemeLast }; /* color schemes */
+	   SchemeOut, SchemeLast }; /* color schemes */
 
 struct item {
 	char *text;
@@ -36,6 +36,7 @@ struct item {
 	int out;
 	int index;
 	double distance;
+	int id; /* for multiselect */
 };
 
 static char text[BUFSIZ] = "";
@@ -50,6 +51,9 @@ static struct item *prev, *curr, *next, *sel;
 static int mon = -1, screen;
 static int print_index = 0;
 
+static int *selid = NULL;
+static unsigned int selidsize = 0;
+
 static Atom clip, utf8;
 static Display *dpy;
 static Window root, parentwin, win;
@@ -62,6 +66,15 @@ static Clr *scheme[SchemeLast];
 
 static int (*fstrncmp)(const char *, const char *, size_t) = strncmp;
 static char *(*fstrstr)(const char *, const char *) = strstr;
+
+static int
+issel(size_t id)
+{
+	for (int i = 0;i < selidsize;i++)
+		if (selid[i] == id)
+			return 1;
+	return 0;
+}
 
 static void
 appenditem(struct item *item, struct item **list, struct item **last)
@@ -105,6 +118,7 @@ cleanup(void)
 	drw_free(drw);
 	XSync(dpy, False);
 	XCloseDisplay(dpy);
+	free(selid);
 }
 
 static char *
@@ -126,33 +140,33 @@ drawhighlights(struct item *item, int x, int y, int maxw)
    char c;
 
    if (!(strlen(item->text) && strlen(text)))
-       return;
+	   return;
 
    drw_setscheme(drw, scheme[item == sel
-                      ? SchemeSelHighlight
-                      : SchemeNormHighlight]);
+					  ? SchemeSelHighlight
+					  : SchemeNormHighlight]);
    for (i = 0, highlight = item->text; *highlight && text[i];) {
-       if (!fstrncmp(&(*highlight), &text[i], 1)) {
-           /* get indentation */
-           c = *highlight;
-           *highlight = '\0';
-           indent = TEXTW(item->text);
-           *highlight = c;
+	   if (!fstrncmp(&(*highlight), &text[i], 1)) {
+		   /* get indentation */
+		   c = *highlight;
+		   *highlight = '\0';
+		   indent = TEXTW(item->text);
+		   *highlight = c;
 
-           /* highlight character */
-           c = highlight[1];
-           highlight[1] = '\0';
-           drw_text(
-               drw,
-               x + indent - (lrpad / 2),
-               y,
-               MIN(maxw - indent, TEXTW(highlight) - lrpad),
-               bh, 0, highlight, 0
-           );
-           highlight[1] = c;
-           i++;
-       }
-       highlight++;
+		   /* highlight character */
+		   c = highlight[1];
+		   highlight[1] = '\0';
+		   drw_text(
+			   drw,
+			   x + indent - (lrpad / 2),
+			   y,
+			   MIN(maxw - indent, TEXTW(highlight) - lrpad),
+			   bh, 0, highlight, 0
+		   );
+		   highlight[1] = c;
+		   i++;
+	   }
+	   highlight++;
    }
 }
 
@@ -161,10 +175,10 @@ drawhighlights(struct item *item, int x, int y, int maxw)
 static int
 drawitem(struct item *item, int x, int y, int w)
 {
-    int r;
+	int r;
 	if (item == sel)
 		drw_setscheme(drw, scheme[SchemeSel]);
-	else if (item->out)
+	else if (issel(item->id))
 		drw_setscheme(drw, scheme[SchemeOut]);
 	else
 		drw_setscheme(drw, scheme[SchemeNorm]);
@@ -243,7 +257,7 @@ grabfocus(void)
 static void
 grabkeyboard(void)
 {
-	struct timespec ts = { .tv_sec = 0, .tv_nsec = 1000000  };
+	struct timespec ts = { .tv_sec = 0, .tv_nsec = 1000000	};
 	int i;
 
 	if (embed)
@@ -251,7 +265,7 @@ grabkeyboard(void)
 	/* try to grab keyboard, we may have to wait for another process to ungrab */
 	for (i = 0; i < 1000; i++) {
 		if (XGrabKeyboard(dpy, DefaultRootWindow(dpy), True, GrabModeAsync,
-		                  GrabModeAsync, CurrentTime) == GrabSuccess)
+						  GrabModeAsync, CurrentTime) == GrabSuccess)
 			return;
 		nanosleep(&ts, NULL);
 	}
@@ -459,27 +473,27 @@ keypress(XKeyEvent *ev)
 	if (ksym == XK_Tab) {
 		ksym = XK_Down;
 	}
-    else if (ksym == XK_ISO_Left_Tab) {
+	else if (ksym == XK_ISO_Left_Tab) {
 		ksym = XK_Up;
 	}
 
 	if (ev->state & ControlMask) {
 		switch(ksym) {
-		case XK_a: ksym = XK_Home;      break;
-		case XK_b: ksym = XK_Left;      break;
-		case XK_c: ksym = XK_Escape;    break;
-		case XK_d: ksym = XK_Delete;    break;
-		case XK_e: ksym = XK_End;       break;
-		case XK_f: ksym = XK_Right;     break;
-		case XK_g: ksym = XK_Escape;    break;
+		case XK_a: ksym = XK_Home;		break;
+		case XK_b: ksym = XK_Left;		break;
+		case XK_c: ksym = XK_Escape;	break;
+		case XK_d: ksym = XK_Delete;	break;
+		case XK_e: ksym = XK_End;		break;
+		case XK_f: ksym = XK_Right;		break;
+		case XK_g: ksym = XK_Escape;	break;
 		case XK_h: ksym = XK_BackSpace; break;
-		case XK_i: ksym = XK_Tab;       break;
+		case XK_i: ksym = XK_Tab;		break;
 		case XK_j: /* fallthrough */
 		case XK_J: /* fallthrough */
 		case XK_m: /* fallthrough */
 		case XK_M: ksym = XK_Return; ev->state &= ~ControlMask; break;
-		case XK_n: ksym = XK_Down;      break;
-		case XK_p: ksym = XK_Up;        break;
+		case XK_n: ksym = XK_Down;		break;
+		case XK_p: ksym = XK_Up;		break;
 
 		case XK_k: /* delete right */
 			text[cursor] = '\0';
@@ -497,7 +511,7 @@ keypress(XKeyEvent *ev)
 		case XK_y: /* paste selection */
 		case XK_Y:
 			XConvertSelection(dpy, (ev->state & ShiftMask) ? clip : XA_PRIMARY,
-			                  utf8, utf8, win, CurrentTime);
+							  utf8, utf8, win, CurrentTime);
 			return;
 		case XK_Left:
 			movewordedge(-1);
@@ -507,6 +521,20 @@ keypress(XKeyEvent *ev)
 			goto draw;
 		case XK_Return:
 		case XK_KP_Enter:
+			if (sel && issel(sel->id)) {
+				for (int i = 0;i < selidsize;i++)
+					if (selid[i] == sel->id)
+						selid[i] = -1;
+			} else {
+				for (int i = 0;i < selidsize;i++)
+					if (selid[i] == -1) {
+						selid[i] = sel->id;
+						return;
+					}
+				selidsize++;
+				selid = realloc(selid, (selidsize + 1) * sizeof(int));
+				selid[selidsize - 1] = sel->id;
+			}
 			break;
 		case XK_bracketleft:
 			cleanup();
@@ -522,12 +550,12 @@ keypress(XKeyEvent *ev)
 		case XK_f:
 			movewordedge(+1);
 			goto draw;
-		case XK_g: ksym = XK_Home;  break;
-		case XK_G: ksym = XK_End;   break;
-		case XK_h: ksym = XK_Up;    break;
-		case XK_j: ksym = XK_Next;  break;
+		case XK_g: ksym = XK_Home;	break;
+		case XK_G: ksym = XK_End;	break;
+		case XK_h: ksym = XK_Up;	break;
+		case XK_j: ksym = XK_Next;	break;
 		case XK_k: ksym = XK_Prior; break;
-		case XK_l: ksym = XK_Down;  break;
+		case XK_l: ksym = XK_Down;	break;
 		default:
 			return;
 		}
@@ -604,17 +632,35 @@ insert:
 		break;
 	case XK_Return:
 	case XK_KP_Enter:
+	/* The code is commented because multi-select patch makes so that the outout
+	 * is only printed once
 		if (print_index)
 			printf("%d\n", (sel && !(ev->state & ShiftMask)) ? sel->index : -1);
 		else
 			puts((sel && !(ev->state & ShiftMask)) ? sel->text : text);
+	*/
 
 		if (!(ev->state & ControlMask)) {
+			for (int i = 0;i < selidsize;i++)
+				if (selid[i] != -1 && (!sel || sel->id != selid[i])) {
+					if (print_index)
+						printf("%d\n", items[selid[i]].index);
+					else
+						puts(items[selid[i]].text);
+				}
+			if (sel && !(ev->state & ShiftMask)) {
+				if (print_index)
+					printf("%d\n", sel->index);
+				else
+					puts(sel->text);
+			}
+			else
+				puts(text);
 			cleanup();
 			exit(0);
 		}
-		if (sel)
-			sel->out = 1;
+		//if (sel)
+		//	sel->out = 1;
 		break;
 	case XK_Right:
 		if (text[cursor] != '\0') {
@@ -654,8 +700,8 @@ paste(void)
 
 	/* we have been given the current selection, now insert it into input */
 	if (XGetWindowProperty(dpy, win, utf8, 0, (sizeof text / 4) + 1, False,
-	                   utf8, &da, &di, &dl, &dl, (unsigned char **)&p)
-	    == Success && p) {
+					   utf8, &da, &di, &dl, &dl, (unsigned char **)&p)
+		== Success && p) {
 		insert(p, (q = strchr(p, '\n')) ? q - p : (ssize_t)strlen(p));
 		XFree(p);
 	}
@@ -680,6 +726,7 @@ readstdin(void)
 			die("cannot strdup %u bytes:", strlen(buf) + 1);
 		items[i].out = 0;
 		items[i].index = i;
+		items[i].id = i; /* for multiselect */
 		drw_font_getexts(drw->fonts, buf, strlen(buf), &tmpmax, NULL);
 		if (tmpmax > inputw) {
 			inputw = tmpmax;
@@ -803,7 +850,7 @@ setup(void)
 	{
 		if (!XGetWindowAttributes(dpy, parentwin, &wa))
 			die("could not get embedding window attributes: 0x%lx",
-			    parentwin);
+				parentwin);
 		x = 0;
 		y = topbar ? 0 : wa.height - mh;
 		mw = wa.width;
@@ -817,8 +864,8 @@ setup(void)
 	swa.background_pixel = scheme[SchemeNorm][ColBg].pixel;
 	swa.event_mask = ExposureMask | KeyPressMask | VisibilityChangeMask;
 	win = XCreateWindow(dpy, parentwin, x, y, mw, mh, 0,
-	                    CopyFromParent, CopyFromParent, CopyFromParent,
-	                    CWOverrideRedirect | CWBackPixel | CWEventMask, &swa);
+						CopyFromParent, CopyFromParent, CopyFromParent,
+						CWOverrideRedirect | CWBackPixel | CWEventMask, &swa);
 	XSetClassHint(dpy, win, &ch);
 
 
@@ -827,7 +874,7 @@ setup(void)
 		die("XOpenIM failed: could not open input device");
 
 	xic = XCreateIC(xim, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
-	                XNClientWindow, win, XNFocusWindow, win, NULL);
+					XNClientWindow, win, XNFocusWindow, win, NULL);
 
 	XMapRaised(dpy, win);
 	if (embed) {
@@ -847,7 +894,7 @@ static void
 usage(void)
 {
 	fputs("usage: dmenu [-bfiv] [-l lines] [-h height] [-p prompt] [-fn font] [-m monitor]\n"
-	      "             [-nb color] [-nf color] [-sb color] [-sf color] [-w windowid] [-n number]\n", stderr);
+		  "				[-nb color] [-nf color] [-sb color] [-sf color] [-w windowid] [-n number]\n", stderr);
 	exit(1);
 }
 
@@ -859,7 +906,7 @@ main(int argc, char *argv[])
 
 	for (i = 1; i < argc; i++)
 		/* these options take no arguments */
-		if (!strcmp(argv[i], "-v")) {      /* prints version information */
+		if (!strcmp(argv[i], "-v")) {	   /* prints version information */
 			puts("dmenu-"VERSION);
 			exit(0);
 		} else if (!strcmp(argv[i], "-b")) /* appears at the bottom of the screen */
@@ -897,13 +944,13 @@ main(int argc, char *argv[])
 		else if (!strcmp(argv[i], "-sf"))  /* selected foreground color */
 			colors[SchemeSel][ColFg] = argv[++i];
 		else if (!strcmp(argv[i], "-nhb")) /* normal hi background color */
-		    colors[SchemeNormHighlight][ColBg] = argv[++i];
+			colors[SchemeNormHighlight][ColBg] = argv[++i];
 		else if (!strcmp(argv[i], "-nhf")) /* normal hi foreground color */
-		    colors[SchemeNormHighlight][ColFg] = argv[++i];
+			colors[SchemeNormHighlight][ColFg] = argv[++i];
 		else if (!strcmp(argv[i], "-shb")) /* selected hi background color */
-		    colors[SchemeSelHighlight][ColBg] = argv[++i];
+			colors[SchemeSelHighlight][ColBg] = argv[++i];
 		else if (!strcmp(argv[i], "-shf")) /* selected hi foreground color */
-		    colors[SchemeSelHighlight][ColFg] = argv[++i];
+			colors[SchemeSelHighlight][ColFg] = argv[++i];
 		else if (!strcmp(argv[i], "-w"))   /* embedding window id */
 			embed = argv[++i];
 		else if (!strcmp(argv[i], "-n"))   /* preselected item */
@@ -921,7 +968,7 @@ main(int argc, char *argv[])
 		parentwin = root;
 	if (!XGetWindowAttributes(dpy, parentwin, &wa))
 		die("could not get embedding window attributes: 0x%lx",
-		    parentwin);
+			parentwin);
 	drw = drw_create(dpy, screen, root, wa.width, wa.height);
 	if (!drw_fontset_create(drw, fonts, LENGTH(fonts)))
 		die("no fonts could be loaded.");
